@@ -22,7 +22,7 @@ This repository documents how I got a working `git push` back **without a VPN an
 
 Scope, stated honestly: it proxies GitHub domains only, it is **not** a general-purpose proxy, and your egress stays on your local ISP. Turning the accelerator off restores the blocked state. If all you need is GitHub, this is enough; if you need the wider internet, this repo is not that.
 
-Everything below is written in Chinese, but every command is copy-paste ready.
+Everything below is written in Chinese, but every command is copy-paste ready. The last section is an error-reference table: the exact messages you will hit (`SSL certificate problem`, `Empty reply from server`, `Connection reset by peer`, `Permission denied (publickey)` …), which step each one means, and what to change.
 
 ## 实测结果
 
@@ -171,6 +171,48 @@ curl.exe -s -o NUL -w "%{http_code}`n" https://raw.githubusercontent.com/<user>/
 - **加速器一关就失效**：它靠改 hosts 生效，退出即回到被阻断状态。建议设成开机自启，或者至少在 push 前确认它开着。
 - **公共 WiFi 下不要开**：它监听 `0.0.0.0:443`，同网段设备理论上能借这台机器出去。
 - **升级/重装后要重来一遍**：hosts 段、根证书、git 的 sslCAInfo 三样都可能被清掉。
+
+## 常见报错对照表
+
+卡住的人大多不是不知道方案，而是看不懂报错。下面按"报错原文 → 卡在哪一步 → 怎么改"排列，都是这套流程里真会遇到的。
+
+| 报错原文（片段） | 卡在哪 | 怎么改 |
+| --- | --- | --- |
+| `SSL certificate problem: unable to get local issuer certificate` | 第 5 步：git 不认加速器那张自签证书 | 重导证书并指给 git：`git config --global http.https://github.com/.sslCAInfo "<路径>"`；`git config --global --get http.https://github.com/.sslCAInfo` 确认写入 |
+| `SSL certificate problem: self signed certificate in certificate chain` | 同上，但通常是证书导错了对象（导成了别的自签证书） | 在 `Cert:\LocalMachine\Root` 里按 `Subject -like "*SteamTools*"` 精确挑，再看有效期是否已过 |
+| `Failed to connect to github.com port 443: Timed out` | 第 3 步：加速器没开、或没勾 GitHub | 确认进程在跑、勾选里 GitHub 是选中状态；再查 443 有没有人监听 |
+| `Empty reply from server` | hosts 已经指向 `127.0.0.1`，但 443 上没有服务在听 | 典型是"加速器开过又关了"，hosts 的反代段还留着。把加速器重新打开，或手动清掉 hosts 里 `# Steam++ Start` 到下一条空行之间的内容 |
+| `OpenSSL SSL_connect: Connection reset by peer in connection to github.com:443` | 直连状态被打断，说明第 3 步根本没生效 | 回到第 4 步三项验证，尤其是 hosts 段有没有真的写进去（可能有杀软在改回） |
+| `remote: Support for password authentication was removed` | 第 6 步：还在用"账号 + 密码"推 | 配 `git config --global credential.helper manager`，让它走浏览器授权，密码框里不要填账号密码 |
+| `fatal: Authentication failed for 'https://github.com/...'` | 第 6 步：存了错误的旧凭据（换过账号最容易中） | `cmdkey /list | findstr github` 找到对应条目删掉，再 push 一次重新授权 |
+| `fatal: unable to access ...: Could not resolve proxy` | 环境里残留了 `http_proxy` / `https_proxy` 变量，或 `git config` 里设过 proxy | 清掉环境变量；`git config --global --get-regexp proxy` 有输出就 `--unset` |
+| `Permission denied (publickey)` | SSH 那条路：公钥没挂上，或客户端签名环节卡住 | 见文末"SSH 认证卡在服务器认了钥匙、客户端不发包"一节，先看日志停在哪一行再动手 |
+| `ssh: connect to host github.com port 22: Connection timed out` | 22 端口不通，别在这上面耗 | 必须走 `ssh.github.com:443`，配置见"SSH over 443"一节 |
+| `Could not resolve host: github.com` | DNS 层，或者 hosts 被写坏（只写了一行 `127.0.0.1 github.com` 而没起服务） | `nslookup github.com` 看解析；检查 hosts 里有没有孤立条目 |
+| `RPC failed; curl 56 ... errno 10054` / `early EOF` / 推大文件时突然断 | 传输层被切，多半是链路 MTU 或中间设备对大包不友好 | 先 `git config --global http.version HTTP/1.1` 降低并发；仍失败就在隧道/代理链路上调小 MTU，或分批推 |
+| `gnutls_handshake() failed`（Linux / WSL 上） | 同一张自签证书，但 Linux 侧的 CA 库里没有它 | 把证书装进系统 CA（`/usr/local/share/ca-certificates/` + `update-ca-certificates`），或给 git 单独指 `sslCAInfo` |
+| 浏览器报 `ERR_CONNECTION_CLOSED` / `ERR_TIMED_OUT` | 第 3 步没生效 | 加速器开没开、勾没勾 GitHub；顺手确认浏览器没开自己的代理插件 |
+
+### 三分钟自查（报错看不懂时先跑这个）
+
+```powershell
+# 1. 到底通不通
+curl.exe -s -o NUL -w "http=%{http_code} connect=%{time_connect}s tls=%{time_appconnect}s`n" https://github.com
+
+# 2. 443 上有没有人在听
+Get-NetTCPConnection -LocalPort 443 -State Listen | Select-Object LocalAddress, OwningProcess
+
+# 3. hosts 里有没有反代段
+Select-String -Path "$env:windir\System32\drivers\etc\hosts" -Pattern "Steam\+\+ Start"
+
+# 4. git 这边配了什么、有没有残留代理
+git config --global --get-regexp "http\.|proxy"
+
+# 5. 存了哪些 GitHub 凭据
+cmdkey /list | findstr /i github
+```
+
+五条里哪条不对，就回到对应的那一步。**先定位再动手**，比看到报错就换方案省时间——这也是整篇的核心：所有"打不开"都能归到"哪一层断了"，而不是"玄学"。
 
 ## 一个必须记住的判断
 
