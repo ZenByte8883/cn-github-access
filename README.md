@@ -6,6 +6,24 @@
 
 > 这里只代理 GitHub 相关域名，不做全局代理，出口仍然是本地宽带。它解决的是"GitHub 用不了"这一件具体的事，不是通用的"访问境外站点"。
 
+## English summary
+
+**TL;DR** — On many Chinese residential and corporate networks `github.com` completes the TCP handshake and then dies during the TLS handshake. The browser spins forever, `git clone` hangs, `npm install` fails — yet `ping` works and DNS resolves correctly, so it is easy to blame your own setup. It is not your setup.
+
+On 2026-12-31 I measured a plain Chinese home connection:
+
+| Host | Result |
+| --- | --- |
+| `github.com`, `raw.githubusercontent.com`, `gist.github.com`, `github.io` | TCP connects, TLS fails in ~0s — blocked |
+| `api.github.com`, `codeload.github.com`, `objects.githubusercontent.com` | Work normally — not blocked |
+| `ssh.github.com:443` | Full SSH protocol works — this is the way in |
+
+This repository documents how I got a working `git push` back **without a VPN and without touching the default route**: a 20-second triage to tell "blocked" apart from "misconfigured", three usable routes (SSH over port 443, read-only mirrors, a local reverse proxy), and a seven-step path from a fresh machine to a successful push — including how to make `git` trust the proxy's self-signed CA, and how to store credentials so later pushes are silent.
+
+Scope, stated honestly: it proxies GitHub domains only, it is **not** a general-purpose proxy, and your egress stays on your local ISP. Turning the accelerator off restores the blocked state. If all you need is GitHub, this is enough; if you need the wider internet, this repo is not that.
+
+Everything below is written in Chinese, but every command is copy-paste ready.
+
 ## 实测结果
 
 | 目标 | DNS | TCP 443 | TLS 握手 | 结论 |
